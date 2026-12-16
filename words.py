@@ -21,14 +21,84 @@ except ImportError:
     subprocess.run(['python', '-m', 'pip', 'install', 'httpx'])
     from httpx import Client, HTTPTransport
 
+type WordInfo = dict[str, Any]
+type Entry = dict[str, Any]
+type Origin = dict[str, Any]
+type Sense = dict[str, Any]
+type Forms = list[str]
+type PartOfSpeech = str
+
+
+class APIParser(Protocol):
+    def __init__(self):
+        self.url: str
+        self.client: Client
+        self.cache: dict[str, WordInfo | None]
+
+    def get_info(self, word: str) -> WordInfo:
+        """Get the base info (raw) from the dictionary API provider"""
+        ...
+    def get_entries(self, word: str) -> list[Entry]:
+        """Get a list of definition entries for the word from the"""
+        ...
+    def get_url(self, word: str) -> str:
+        """Get a url for the info source"""
+        ...
+    def get_forms(self, word: str) -> set[str]:
+        """Get alternate forms of the word"""
+        ...
+    def get_part_of_speech(self, entry: Entry) -> str:
+        """Get the part of speech for the definition entry"""
+        ...
+    def get_senses(self, entry: Entry) -> list[Sense]:
+        """get the senses for each definition entry"""
+        ...
+
+
+class FreeDictionaryAPI:
+    def __init__(self):
+        self.url = 'https://freedictionaryapi.com/api/v1/entries/en/'
+        self.client = Client(base_url=self.url, transport=HTTPTransport(retries=3))
+        self.cache = dict[str, WordInfo | None]()
+
+    def get_info(self, word: str) -> WordInfo:
+        if word not in self.cache:
+            resp = self.client.get(word)
+            if resp.is_success:
+                self.cache[word] = resp.json()
+            else:
+                self.cache[word] = None
+        return self.cache.get(word) or {}
+
+    def get_entries(self, word: str) -> list[Entry]:
+        info = self.get_info(word)
+        return [e for e in info.get('entries', [])]
+
+    def get_url(self, word: str) -> str:
+        info = self.get_info(word)
+        return info.get('source', {}).get('url', '')
+
+    def get_forms(self, word: str) -> set[str]:
+        info = self.get_info(word)
+        return {
+            form['word'] for entry in info.get('entries', [])
+            for form in entry.get('forms', [])
+        }
+
+    def get_part_of_speech(self, entry: Entry) -> str:
+        return entry.get('partOfSpeech', '')
+
+    def get_senses(self, entry: Entry) -> list[Sense]:
+        return [sense for sense in entry.get('senses', [])]
+
 
 class WordTree:
     word_dir = Path().home() / 'words'
 
-    def __init__(self) -> None:
+    def __init__(self, api: type[APIParser] = FreeDictionaryAPI) -> None:
         self._word_file = WordTree.word_dir / 'words.txt'
         self._seen_file = WordTree.word_dir / 'seen.txt'
-        self.api = FreeDictionaryAPI()
+        self.api = api()
         self.words = self.load_words()
         self.seen = self.load_seen()
 
@@ -122,71 +192,6 @@ class WordTree:
             [wrapped_line for line in lines[1:]
             for wrapped_line in textwrap.wrap(line, tabsize=4, subsequent_indent=('\t' * (line.count('\t'))))]
         )
-
-
-type WordInfo = dict[str, Any]
-type Entry = dict[str, Any]
-type Origin = dict[str, Any]
-type Sense = dict[str, Any]
-type Forms = list[str]
-type PartOfSpeech = str
-
-
-class APIParser(Protocol):
-    def __init__(self):
-        self.url: str
-        self._client: Client
-        self._cache: dict[str, WordInfo | None]
-
-    def get_info(self, word: str) -> WordInfo:
-        """Get the base info (raw) from the dictionary API provider"""
-        ...
-    def get_entries(self, word: str) -> list[Entry]:
-        """Get a list of definition entries for the word from the"""
-        ...
-    def get_url(self, word: str) -> str:
-        """Get a url for the info source"""
-        ...
-    def get_forms(self, word: str) -> set[str]:
-        """Get alternate forms of the word"""
-        ...
-
-
-class FreeDictionaryAPI:
-    def __init__(self):
-        self.url = 'https://freedictionaryapi.com/api/v1/entries/en/'
-        self.client = Client(base_url=self.url, transport=HTTPTransport(retries=3))
-        self.cache = dict[str, WordInfo | None]()
-
-    def get_info(self, word: str) -> WordInfo:
-        if word not in self.cache:
-            resp = self.client.get(word)
-            if resp.is_success:
-                self.cache[word] = resp.json()
-            else:
-                self.cache[word] = None
-        return self.cache.get(word) or {}
-
-    def get_entries(self, word: str) -> list[Entry]:
-        info = self.get_info(word)
-        return [e for e in info.get('entries', [])]
-
-    def get_url(self, word: str) -> str:
-        info = self.get_info(word)
-        return info.get('source', {}).get('url', '')
-
-    def get_forms(self, word: str) -> set[str]:
-        info = self.get_info(word)
-        return {
-            form['word'] for entry in info.get('entries', [])
-            for form in entry.get('forms', [])
-        }
-
-    def get_part_of_speech(self, entry: Entry) -> str:
-        return entry.get('partOfSpeech', '')
-
-    def get_senses(self, entry: Entry) -> list[Sense]:
-        return [sense for sense in entry.get('senses', [])]
 
 
 # Global so each session shares cache
