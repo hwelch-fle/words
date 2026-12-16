@@ -1,6 +1,9 @@
 ## Words
 Get random word definitions
 
+## Sources
+`freedictionaryapi.com`
+
 ## Usage
 ```
 usage: python words.py [-h] [--prefix PREFIX] [--suffix SUFFIX] [--count COUNT] [--clear]
