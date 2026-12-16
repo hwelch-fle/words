@@ -288,12 +288,14 @@ def main(cmd: str = '') -> None:
         elif not suffix:
             suffix = arg
 
+    ns = None
     if not command_args:
         ns = parser.parse_args()
         if ns.clear:
             count = wt.clear_seen()
             if not ns.prefix:
                 return
+
         count = ns.count
         prefix = ns.prefix
         suffix = ns.suffix
@@ -302,7 +304,6 @@ def main(cmd: str = '') -> None:
         exact_mode = bool(ns.exact)
         if raw_mode and exact:
             print(json.dumps(wt.api.get_info(exact)))
-            return
 
     if not prefix and not suffix and '!help' not in command_args:
         prefix = choice(ascii_lowercase)
@@ -321,7 +322,8 @@ def main(cmd: str = '') -> None:
         for word in wt.find_n(pfx=prefix, sfx=suffix, count=count):
             print(wt.define(word))
 
-    if sys.stdout.isatty():
+    # Only start repl loop if no flags are passed
+    if len(sys.argv) == 1 and sys.stdout.isatty():
         print('-' * 70)
         print('random')
         print('-' * 70)
