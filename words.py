@@ -29,6 +29,17 @@ type Forms = list[str]
 type PartOfSpeech = str
 
 
+def box(word: str) -> str:
+    width = len(word)
+    bar = '─' * width
+    return (
+        f'╭{bar}╮\n'
+        f'│{word}│\n'
+        f'╰{bar}╯'
+    )
+
+
+
 class APIParser(Protocol):
     def __init__(self):
         self.url: str
@@ -53,7 +64,13 @@ class APIParser(Protocol):
     def get_senses(self, entry: Entry) -> list[Sense]:
         """get the senses for each definition entry"""
         ...
+    def has_definition(self, word: str) -> bool:
+        """Determine if the word has a definition from the API"""
+        ...
 
+    def define(self, word: str) -> str:
+        """Return a formatted definition string for the word using the API"""
+        ...
 
 class FreeDictionaryAPI:
     def __init__(self):
@@ -90,6 +107,32 @@ class FreeDictionaryAPI:
 
     def get_senses(self, entry: Entry) -> list[Sense]:
         return [sense for sense in entry.get('senses', [])]
+
+    def has_definition(self, word: str) -> bool:
+        return bool(self.get_info(word).get('entries'))
+
+    def define(self, word: str) -> str:
+        info = self.get_info(word)
+        if not info:
+            return f'{box(word.capitalize())}\n\tNO DEFINITION AVAILABLE'
+
+        lines = [box(f'{word.capitalize()}')]
+        lines.append(self.get_url(word))
+        for m_idx, entry in enumerate(self.get_entries(word), start=1):
+            lines.append(f'{m_idx}) {self.get_part_of_speech(entry)}')
+            for d_idx, sense in enumerate(self.get_senses(entry), start=1):
+                lines.append(f'\t{m_idx}.{d_idx}) {sense['definition']}')
+                if 'examples' in sense:
+                    lines.extend([f'\t\texample: "{example}"' for example in sense['examples']])
+                if 'quotes' in sense:
+                    for quote in sense['quotes']:
+                        lines.append(f'\t\tquote: «{quote['text']}»')
+                        lines.append(f'\t\t\t-{quote['reference']}"')
+        return '\n'.join(
+            [lines[0]] + 
+            [wrapped_line for line in lines[1:]
+            for wrapped_line in textwrap.wrap(line, tabsize=4, subsequent_indent=('\t' * (line.count('\t'))))]
+        )
 
 
 class WordTree:
@@ -141,7 +184,7 @@ class WordTree:
         return (
             '-' not in word
             and not any(c.isdigit() for c in word)
-            and self.has_definition(word)
+            and self.api.has_definition(word)
         )
 
     def find_n(self, pfx: str = '', sfx: str = '', count: int = 5) -> Iterator[str]:
@@ -158,41 +201,8 @@ class WordTree:
             if len(valid_words) == count:
                 break
 
-    def has_definition(self, word: str) -> bool:
-        return bool(self.api.get_info(word).get('entries'))
-
-    def box(self, word: str) -> str:
-        width = len(word)
-        bar = '─' * width
-        return (
-            f'╭{bar}╮\n'
-            f'│{word}│\n'
-            f'╰{bar}╯'
-        )
-
     def define(self, word: str) -> str:
-        info = self.api.get_info(word)
-        if not info:
-            return f'{self.box(word.capitalize())}\n\tNO DEFINITION AVAILABLE'
-
-        lines = [self.box(f'{word.capitalize()}')]
-        lines.append(self.api.get_url(word))
-        for m_idx, entry in enumerate(self.api.get_entries(word), start=1):
-            lines.append(f'{m_idx}) {self.api.get_part_of_speech(entry)}')
-            for d_idx, sense in enumerate(self.api.get_senses(entry), start=1):
-                lines.append(f'\t{m_idx}.{d_idx}) {sense['definition']}')
-                if 'examples' in sense:
-                    lines.extend([f'\t\texample: "{example}"' for example in sense['examples']])
-                if 'quotes' in sense:
-                    for quote in sense['quotes']:
-                        lines.append(f'\t\tquote: «{quote['text']}»')
-                        lines.append(f'\t\t\t-{quote['reference']}"')
-        return '\n'.join(
-            [lines[0]] + 
-            [wrapped_line for line in lines[1:]
-            for wrapped_line in textwrap.wrap(line, tabsize=4, subsequent_indent=('\t' * (line.count('\t'))))]
-        )
-
+        return self.api.define(word)
 
 # Global so each session shares cache
 wt = WordTree()
