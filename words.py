@@ -4,20 +4,21 @@
 # ///
 
 from pathlib import Path
+import sys
 from collections.abc import Iterator
-from functools import lru_cache
-import time
-from typing import Any
-import subprocess
-try:
-    from httpx import ReadTimeout, get
-except ImportError:
-    subprocess.run(['python', '-m', 'pip', 'install', 'httpx'])
-    from httpx import ReadTimeout, get
+from typing import Any, Protocol
 from random import shuffle, choice
 from string import ascii_lowercase
 from argparse import ArgumentParser
 import textwrap
+
+try:
+    from httpx import Client, HTTPTransport
+except ImportError:
+    import subprocess
+    subprocess.run(['python', '-m', 'pip', 'install', 'httpx'])
+    from httpx import Client, HTTPTransport
+
 
 class WordTree:
     word_dir = Path().home() / 'words'
@@ -25,21 +26,49 @@ class WordTree:
     def __init__(self) -> None:
         self._word_file = WordTree.word_dir / 'words.txt'
         self._seen_file = WordTree.word_dir / 'seen.txt'
-        self.words = load_words(self._word_file)
-        self.seen = load_seen(self._seen_file)
+        self.api = FreeDictionaryAPI()
+        self.words = self.load_words()
+        self.seen = self.load_seen()
+
+    def load_words(self) -> list[str]:
+        if not self._word_file.exists():
+            self._word_file.parent.mkdir(exist_ok=True, parents=True)
+            self._word_file.write_bytes(
+                self.api.client.get(
+                    'https://raw.githubusercontent.com/dwyl/english-words/refs/heads/master/words.txt'
+                ).read()
+            )
+        return list(map(str.strip, open(self._word_file, 'rt').readlines()))
+
+    def load_seen(self) -> set[str]:
+        if not self._seen_file.exists():
+            self._seen_file.parent.mkdir(exist_ok=True, parents=True)
+            self._seen_file.touch()
+        return set(map(str.strip, open(self._seen_file, 'rt').readlines()))
 
     def clear_seen(self):
         self._seen_file.unlink()
-        self.seen = load_seen(self._seen_file)
+        self.seen = self.load_seen()
 
     def _mark_seen(self, *words: str) -> None:
         for word in words:
-            if word not in self.seen:
-                self._seen_file.open('at', newline='\n').write(f'\n{word}')
-            self.seen.add(word)
-        
+            if word.lower() not in self.seen:
+                self._seen_file.open('at', newline='\n').write(f'\n{word.lower()}')
+            self.seen.add(word.lower())
+
     def find_matching(self, pfx: str = '', sfx: str = '') -> list[str]:
-        return [w for w in self.words if w.startswith(pfx) and w.endswith(sfx) and w not in self.seen]
+        return [
+            w for w in self.words
+            if w.lower().startswith(pfx) and w.lower().endswith(sfx)
+            and w not in self.seen
+        ]
+
+    def is_valid(self, word: str) -> bool:
+        return (
+            '-' not in word
+            and not any(c.isdigit() for c in word)
+            and self.has_definition(word)
+        )
 
     def find_n(self, pfx: str = '', sfx: str = '', count: int = 5) -> Iterator[str]:
         possible_words = self.find_matching(pfx, sfx)
@@ -47,29 +76,16 @@ class WordTree:
         valid_words = list[str]()
         for word in possible_words:
             self._mark_seen(word)
-
-            # Skip compund words
-            if '-' in word:
+            self._mark_seen(*self.api.get_forms(word))
+            if not self.is_valid(word):
                 continue
-
-            # Skip words with numeric characters
-            if any(c.isdigit() for c in word):
-                continue
-
-            # Ignore words with no definition
-            if not self.has_definition(word):
-                continue
-
-            # Mark all forms of a word as seen
-            self._mark_seen(*get_forms(get_info(word)))
-
             valid_words.append(word)
             yield word
             if len(valid_words) == count:
                 break
 
     def has_definition(self, word: str) -> bool:
-        return get_info(word) is not None
+        return bool(self.api.get_info(word))
 
     def box(self, word: str) -> str:
         width = len(word)
@@ -81,15 +97,15 @@ class WordTree:
         )
 
     def define(self, word: str) -> str:
-        info = get_info(word)
-        if info is None:
+        info = self.api.get_info(word)
+        if not info:
             return f'{self.box(word.capitalize())}\n\tNO DEFINITION AVAILABLE'
 
         lines = [self.box(f'{word.capitalize()}')]
-        lines.append(info['source']['url'])
-        for m_idx, entry in enumerate(get_entries(info), start=1):
-            lines.append(f'{m_idx}) {str(entry['partOfSpeech'])}')
-            for d_idx, sense in enumerate(get_senses(entry), start=1):
+        lines.append(self.api.get_url(word))
+        for m_idx, entry in enumerate(self.api.get_entries(word), start=1):
+            lines.append(f'{m_idx}) {self.api.get_part_of_speech(entry)}')
+            for d_idx, sense in enumerate(self.api.get_senses(entry), start=1):
                 lines.append(f'\t{m_idx}.{d_idx}) {sense['definition']}')
                 if 'examples' in sense:
                     lines.extend([f'\t\texample: "{example}"' for example in sense['examples']])
@@ -104,55 +120,70 @@ class WordTree:
         )
 
 
-@lru_cache
-def load_words(word_file: Path) -> list[str]:
-    if not word_file.exists():
-        word_file.parent.mkdir(exist_ok=True, parents=True)
-        word_file.write_bytes(get('https://raw.githubusercontent.com/dwyl/english-words/refs/heads/master/words.txt').read())
-    return list(map(str.strip, open(word_file, 'rt').readlines()))
+type WordInfo = dict[str, Any]
+type Entry = dict[str, Any]
+type Origin = dict[str, Any]
+type Sense = dict[str, Any]
+type Forms = list[str]
+type PartOfSpeech = str
 
-@lru_cache
-def load_seen(seen_file: Path) -> set[str]:
-    if not seen_file.exists():
-        seen_file.parent.mkdir(exist_ok=True, parents=True)
-        seen_file.touch()
-    return set(map(str.strip, open(seen_file, 'rt').readlines()))
 
-@lru_cache
-def get_info(word: str, _retries: int = 3) -> dict[str, Any] | None:
-    try:
-        resp = get(f'https://freedictionaryapi.com/api/v1/entries/en/{word}')
-    except ReadTimeout:
-        if _retries > 0:
-            time.sleep(0.5)
-            print('waiting...', end='\r')
-            return get_info(word, _retries-1)
-        else:
-            raise
+class APIParser(Protocol):
+    def __init__(self):
+        self.url: str
+        self._client: Client
+        self._cache: dict[str, WordInfo | None]
 
-    if not resp.is_success:
-        return None
-    data: dict[str, Any] = resp.json()
-    if not data:
-        return None
-    if not data['entries']:
-        return None
-    return data
+    def get_info(self, word: str) -> WordInfo:
+        """Get the base info (raw) from the dictionary API provider"""
+        ...
+    def get_entries(self, word: str) -> list[Entry]:
+        """Get a list of definition entries for the word from the"""
+        ...
+    def get_url(self, word: str) -> str:
+        """Get a url for the info source"""
+        ...
+    def get_forms(self, word: str) -> set[str]:
+        """Get alternate forms of the word"""
+        ...
 
-def get_origin(definition: dict[str, Any]) -> str:
-    return definition['origin']
 
-def get_entries(info: dict[str, Any]) -> list[dict[str, Any]]:
-    return info['entries']
+class FreeDictionaryAPI:
+    def __init__(self):
+        self.url = 'https://freedictionaryapi.com/api/v1/entries/en/'
+        self.client = Client(base_url=self.url, transport=HTTPTransport(retries=3))
+        self.cache = dict[str, WordInfo | None]()
 
-def get_senses(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    return [sense for sense in entry['senses']]
+    def get_info(self, word: str) -> WordInfo:
+        if word not in self.cache:
+            resp = self.client.get(word)
+            if resp.is_success:
+                self.cache[word] = resp.json()
+            else:
+                self.cache[word] = None
+        return self.cache.get(word) or {}
 
-def get_part_of_speech(entry: dict[str, str]) -> str:
-    return entry['partOfSpeech'].capitalize()
+    def get_entries(self, word: str) -> list[Entry]:
+        info = self.get_info(word)
+        return [e for e in info.get('entries', [])]
 
-def get_forms(info: dict[str, Any] | None) -> set[str]:
-    return {form['word'] for entry in info['entries'] for form in entry['forms']} if info else set()
+    def get_url(self, word: str) -> str:
+        info = self.get_info(word)
+        return info.get('source', {}).get('url', '')
+
+    def get_forms(self, word: str) -> set[str]:
+        info = self.get_info(word)
+        return {
+            form['word'] for entry in info.get('entries', [])
+            for form in entry.get('forms', [])
+        }
+
+    def get_part_of_speech(self, entry: Entry) -> str:
+        return entry.get('partOfSpeech', '')
+
+    def get_senses(self, entry: Entry) -> list[Sense]:
+        return [sense for sense in entry.get('senses', [])]
+
 
 def main(cmd: str = '') -> None:
     wt = WordTree()
@@ -160,16 +191,75 @@ def main(cmd: str = '') -> None:
 
     prefix = None
     suffix = None
+    exact = None
     count = 1
 
+    parser = ArgumentParser(prog='python words.py')
+    parser.add_argument('--prefix',
+                        default=None,
+                        type=str,
+                        help='Optional prefix for words to get',
+    )
+    parser.add_argument('--suffix',
+                        default=None,
+                        type=str,
+                        help='Optional suffix for words to get',
+    )
+    parser.add_argument('--exact',
+                        default=None,
+                        type=str,
+                        help='Find the definition of an exact word (ignores all other options)'
+    )
+    parser.add_argument('--count',
+                        default=1,
+                        type=int,
+                        help='Number of words to get'
+    )
+    parser.add_argument('--clear',
+                        action='store_true',
+                        help='Reset the seen words list',
+    )
+
+    exact_mode = False
     for arg in command_args:
         if arg.isdigit():
             count = int(arg)
             continue
 
-        if arg == 'clear':
+        if exact_mode:
+            exact = arg
+            break
+
+        if arg == '!exact':
+            exact_mode = True
+            continue
+
+        # help command
+        if arg == '!help':
+            # parser.print_help()
+            print(
+                '-- live mode --\n'
+                'usage: [pfx] [sfx] [count]\n'
+                '\tthe first string encountered will be used as the prefix.\n'
+                '\tthe second string will be used as a suffix.\n'
+                '\tadditional strings are ignored unless they are commands.\n'
+                '\tthe last number encountered will be used as the count.'
+                'commands:\n'
+                '\t!help: display this message\n'
+                '\t!quit: exit the app\n'
+                '\t!clear: clear the seen words list\n'
+                '\t!exact: get the definition of the exact word following this command (ignores all other commands)'
+            )
+            break
+
+        # clear command
+        if arg == '!clear':
             wt.clear_seen()
             print('cleared seen words list')
+            continue
+
+        # skip commands
+        if arg.startswith('!'):
             continue
 
         if not prefix:
@@ -178,26 +268,6 @@ def main(cmd: str = '') -> None:
             suffix = arg
 
     if not command_args:
-        parser = ArgumentParser(prog='python words.py')
-        parser.add_argument('--prefix',
-                            default=None,
-                            type=str,
-                            help='Optional prefix for words to get',
-        )
-        parser.add_argument('--suffix',
-                            default=None,
-                            type=str,
-                            help='Optional suffix for words to get',
-        )
-        parser.add_argument('--count',
-                            default=1,
-                            type=int,
-                            help='Number of words to get'
-        )
-        parser.add_argument('--clear',
-                            action='store_true',
-                            help='Reset the seen words list',
-        )
         ns = parser.parse_args()
 
         if ns.clear:
@@ -207,24 +277,33 @@ def main(cmd: str = '') -> None:
         count = ns.count
         prefix = ns.prefix
         suffix = ns.suffix
+        exact = ns.exact
 
-    if not prefix and not suffix:
+    if not prefix and not suffix and '!help' not in command_args:
         prefix = choice(ascii_lowercase)
         suffix = ''
     else:
         prefix = prefix or ''
         suffix = suffix or ''
 
-    for word in wt.find_n(pfx=prefix, sfx=suffix, count=count):
-        print(wt.define(word))
-    print('-' * 70)
+    if exact:
+        print(wt.define(exact))
+    
+    else:
+        for word in wt.find_n(pfx=prefix, sfx=suffix, count=count):
+            print(wt.define(word))
 
 
 if __name__ == "__main__":
     main()
-    print('random')
-    print('-' * 70)
-    while (cmd := input()) not in ['stop', 'quit', 'q', 'done', 'exit', '', None]:
+    if sys.stdout.isatty():
         print('-' * 70)
-        main(cmd)
+        print('random')
+        print('-' * 70)
+        print('type !help for a list of commands')
+        while (cmd := input('> ')) not in ['!stop', '!quit', '!q', '!done', '!exit']:
+            if '!' in cmd and '!exact' not in cmd:
+                continue
+            print('-' * 70)
+            main(cmd)
     
