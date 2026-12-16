@@ -3,7 +3,9 @@
 # dependencies = ["httpx"]
 # ///
 
+import json
 from pathlib import Path
+from pprint import pformat
 import sys
 from collections.abc import Iterator
 from typing import Any, Protocol
@@ -46,9 +48,11 @@ class WordTree:
             self._seen_file.touch()
         return set(map(str.strip, open(self._seen_file, 'rt').readlines()))
 
-    def clear_seen(self):
+    def clear_seen(self) -> int:
         self._seen_file.unlink()
+        count = len(self.seen)
         self.seen = self.load_seen()
+        return count
 
     def _mark_seen(self, *words: str) -> None:
         for word in words:
@@ -85,7 +89,7 @@ class WordTree:
                 break
 
     def has_definition(self, word: str) -> bool:
-        return bool(self.api.get_info(word))
+        return bool(self.api.get_info(word).get('entries'))
 
     def box(self, word: str) -> str:
         width = len(word)
@@ -185,8 +189,10 @@ class FreeDictionaryAPI:
         return [sense for sense in entry.get('senses', [])]
 
 
+# Global so each session shares cache
+wt = WordTree()
+
 def main(cmd: str = '') -> None:
-    wt = WordTree()
     command_args = cmd.split()
 
     prefix = None
@@ -210,6 +216,11 @@ def main(cmd: str = '') -> None:
                         type=str,
                         help='Find the definition of an exact word (ignores all other options)'
     )
+    parser.add_argument('--raw',
+                        default=None,
+                        type=str,
+                        help='Get the raw API response for the following word (ignores all other options)'
+    )
     parser.add_argument('--count',
                         default=1,
                         type=int,
@@ -221,6 +232,7 @@ def main(cmd: str = '') -> None:
     )
 
     exact_mode = False
+    raw_mode = False
     for arg in command_args:
         if arg.isdigit():
             count = int(arg)
@@ -230,8 +242,16 @@ def main(cmd: str = '') -> None:
             exact = arg
             break
 
+        if raw_mode:
+            exact = arg
+            break
+
         if arg == '!exact':
             exact_mode = True
+            continue
+
+        if arg == '!raw':
+            raw_mode = True
             continue
 
         # help command
@@ -243,19 +263,20 @@ def main(cmd: str = '') -> None:
                 '\tthe first string encountered will be used as the prefix.\n'
                 '\tthe second string will be used as a suffix.\n'
                 '\tadditional strings are ignored unless they are commands.\n'
-                '\tthe last number encountered will be used as the count.'
+                '\tthe last number encountered will be used as the count.\n'
                 'commands:\n'
                 '\t!help: display this message\n'
                 '\t!quit: exit the app\n'
                 '\t!clear: clear the seen words list\n'
-                '\t!exact: get the definition of the exact word following this command (ignores all other commands)'
+                '\t!exact: get the definition of the exact word following this command (ignores all other commands)\n'
+                '\t!raw: return the raw response from the API for the following word (ignores all other commands)\n'
             )
             break
 
         # clear command
         if arg == '!clear':
-            wt.clear_seen()
-            print('cleared seen words list')
+            count = wt.clear_seen()
+            print(f'cleared {count} words from seen list')
             continue
 
         # skip commands
@@ -269,15 +290,19 @@ def main(cmd: str = '') -> None:
 
     if not command_args:
         ns = parser.parse_args()
-
         if ns.clear:
-            wt.clear_seen()
+            count = wt.clear_seen()
             if not ns.prefix:
                 return
         count = ns.count
         prefix = ns.prefix
         suffix = ns.suffix
-        exact = ns.exact
+        exact = ns.raw or ns.exact
+        raw_mode = bool(ns.raw)
+        exact_mode = bool(ns.exact)
+        if raw_mode and exact:
+            print(json.dumps(wt.api.get_info(exact)))
+            return
 
     if not prefix and not suffix and '!help' not in command_args:
         prefix = choice(ascii_lowercase)
@@ -287,23 +312,26 @@ def main(cmd: str = '') -> None:
         suffix = suffix or ''
 
     if exact:
-        print(wt.define(exact))
-    
-    else:
+        if not raw_mode:
+            print(wt.define(exact))
+        else:
+            print(pformat(wt.api.get_info(exact), indent=2))
+
+    elif '!' not in cmd:
         for word in wt.find_n(pfx=prefix, sfx=suffix, count=count):
             print(wt.define(word))
 
-
-if __name__ == "__main__":
-    main()
     if sys.stdout.isatty():
         print('-' * 70)
         print('random')
         print('-' * 70)
         print('type !help for a list of commands')
         while (cmd := input('> ')) not in ['!stop', '!quit', '!q', '!done', '!exit']:
-            if '!' in cmd and '!exact' not in cmd:
-                continue
             print('-' * 70)
             main(cmd)
-    
+
+    raise SystemExit(0)
+
+
+if __name__ == "__main__":
+    main()
