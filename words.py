@@ -39,7 +39,6 @@ def box(word: str) -> str:
     )
 
 
-
 class APIParser(Protocol):
     def __init__(self):
         self.url: str
@@ -207,6 +206,17 @@ class WordTree:
 # Global so each session shares cache
 wt = WordTree()
 
+
+def send_wotd_to_hook(url: str) -> None:
+    while not (word := next(wt.find_n(choice(ascii_lowercase), count=1), None)):
+        pass
+    definition = f'```{wt.define(word)}```'
+    wt.api.client.post(
+        url,
+        json={'text': definition},
+        headers={"Content-Type": "application/json; charset=UTF-8"}
+    )
+
 def main(cmd: str = '') -> None:
     command_args = cmd.split()
 
@@ -244,6 +254,10 @@ def main(cmd: str = '') -> None:
     parser.add_argument('--clear',
                         action='store_true',
                         help='Reset the seen words list',
+    )
+    parser.add_argument('--send',
+                        type=str,
+                        help='Send a Google Chat webhook post'
     )
 
     exact_mode = False
@@ -310,6 +324,10 @@ def main(cmd: str = '') -> None:
             count = wt.clear_seen()
             if not ns.prefix:
                 return
+
+        if ns.send:
+            send_wotd_to_hook(ns.send)
+            return
 
         count = ns.count
         prefix = ns.prefix
