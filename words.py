@@ -13,6 +13,7 @@ from random import shuffle, choice
 from string import ascii_lowercase
 from argparse import ArgumentParser
 import textwrap
+from uuid import uuid4
 
 try:
     from httpx import Client, HTTPTransport
@@ -66,10 +67,13 @@ class APIParser(Protocol):
     def has_definition(self, word: str) -> bool:
         """Determine if the word has a definition from the API"""
         ...
-
+    def raw_define(self, word: str) -> list[str]:
+        """Raw lines of the definntion"""
+        ...
     def define(self, word: str) -> str:
         """Return a formatted definition string for the word using the API"""
         ...
+
 
 class FreeDictionaryAPI:
     def __init__(self):
@@ -110,28 +114,31 @@ class FreeDictionaryAPI:
     def has_definition(self, word: str) -> bool:
         return bool(self.get_info(word).get('entries'))
 
-    def define(self, word: str) -> str:
+    def _textwrap(self, line: str) -> str:
+        current_indent = ('\t' * (line.count('\t')))
+        return '\n'.join(textwrap.wrap(line, tabsize=4, subsequent_indent=current_indent))
+
+    def raw_define(self, word: str) -> list[str]:
         info = self.get_info(word)
         if not info:
-            return f'{box(word.capitalize())}\n\tNO DEFINITION AVAILABLE'
+            return [f'{box(word.capitalize())}', '\tNO DEFINITION AVAILABLE']
 
         lines = [box(f'{word.capitalize()}')]
         lines.append(self.get_url(word))
         for m_idx, entry in enumerate(self.get_entries(word), start=1):
             lines.append(f'{m_idx}) {self.get_part_of_speech(entry)}')
             for d_idx, sense in enumerate(self.get_senses(entry), start=1):
-                lines.append(f'\t{m_idx}.{d_idx}) {sense['definition']}')
-                if 'examples' in sense:
-                    lines.extend([f'\t\texample: "{example}"' for example in sense['examples']])
-                if 'quotes' in sense:
-                    for quote in sense['quotes']:
-                        lines.append(f'\t\tquote: «{quote['text']}»')
-                        lines.append(f'\t\t\t-{quote['reference']}"')
-        return '\n'.join(
-            [lines[0]] + 
-            [wrapped_line for line in lines[1:]
-            for wrapped_line in textwrap.wrap(line, tabsize=4, subsequent_indent=('\t' * (line.count('\t'))))]
-        )
+                lines.append(f'\t{m_idx}.{d_idx}) {sense.get('definition', 'NO DEFINITION AVAILABLE')}')
+                for example in sense.get('examples', []):
+                    lines.append(f'\t\texample: "{example}"')
+                for quote in sense.get('quotes', []):
+                    lines.append(f'\t\tquote: «{quote.get('text', '--')}»')
+                    lines.append(f'\t\t\t-{quote.get('reference', '--')}"')
+        return lines
+
+    def define(self, word: str) -> str:
+        word_, *lines = self.raw_define(word)
+        return '\n'.join([word_, *[self._textwrap(line) for line in lines[1:]]])
 
 
 class WordTree:
@@ -203,19 +210,70 @@ class WordTree:
     def define(self, word: str) -> str:
         return self.api.define(word)
 
-# Global so each session shares cache
-wt = WordTree()
+
+def get_examples(sense: Sense) -> str:
+    lines = list[str]()
+    for example in sense.get('examples', []):
+        lines.append(f'\t\texample: "{example}"')
+    return '\n'.join(lines)
+    
+def get_quotes(sense: Sense) -> str:
+    lines = list[str]()
+    for quote in sense.get('quotes', []):
+        lines.append(f'\t\tquote: «{quote.get('text', '--')}»')
+        lines.append(f'\t\t\t-{quote.get('reference', '--')}"')
+    return '\n'.join(lines)        
+
+def format_card(word: str) -> dict[str, Any]:
+    api = wt.api
+    entries = api.get_entries(word)
+    wiki_button: dict[str, Any] = {'widgets': [
+        {'buttonList': {'buttons': [
+            {'text': 'Open Definition', 'onClick': {'openLink': {'url': api.get_url(word)}}}
+        ]}}
+    ]}
+    definitions: list[dict[str, Any]] = [
+        {
+            'header': f'{i}) {api.get_part_of_speech(entry)}',
+            'collapsible': True,
+            'uncollapsibleWidgetsCount': len(api.get_senses(entry)),
+            'widgets': [
+                {
+                    'textParagraph': {
+                        'text': f'{i}.{j}) {
+                            '\n'.join(
+                                [sense.get('definition', '--'), get_examples(sense),  get_quotes(sense)]
+                            )}',
+                        'maxLines': 10
+                    }
+                }
+                for j, sense in enumerate(api.get_senses(entry), start=1)
+            ]
+        }
+        for i, entry in enumerate(entries, start=1)
+    ]
+    return {'cardsV2': [{'cardId': f'wotd-{uuid4()}',
+        'card': {
+            'header': { 'title': word.capitalize() },
+            'sections': [wiki_button] + [definitions]
+        }
+    }]}
 
 
 def send_wotd_to_hook(url: str) -> None:
     while not (word := next(wt.find_n(choice(ascii_lowercase), count=1), None)):
         pass
-    definition = f'```{wt.define(word)}```'
+    # definition = f'```{wt.define(word)}```'
     wt.api.client.post(
         url,
-        json={'text': definition},
+        json=format_card(word),
         headers={"Content-Type": "application/json; charset=UTF-8"}
     )
+
+
+# Global so each session shares cache
+wt = WordTree()
+
 
 def main(cmd: str = '') -> None:
     command_args = cmd.split()
